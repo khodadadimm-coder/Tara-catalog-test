@@ -1813,8 +1813,12 @@ var SUPA = { url:"", key:"", ok:false, token:"", rtoken:"", user:"", uid:"" };
 var SUPA_REFRESH_PROMISE = null;
 var SUPA_REFRESH_WAITERS = [];
 var SUPA_SESSION_EPOCH = 0;
+function supaCancelRefresh(){
+  SUPA_REFRESH_PROMISE=null;
+  supaNotifyRefresh(false,{stale:true});
+}
 function supaClearSession(keepEpoch){
-  if(!keepEpoch) SUPA_SESSION_EPOCH++;
+  if(!keepEpoch){ SUPA_SESSION_EPOCH++; supaCancelRefresh(); }
   SUPA.token=""; SUPA.rtoken=""; SUPA.user=""; SUPA.uid="";
   supaSaveSession();
 }
@@ -1884,6 +1888,7 @@ function supaLogin(email, pass, cb){
         cb(false, esc(String(msg)));
         return;
       }
+      supaCancelRefresh();
       SUPA_SESSION_EPOCH++;
       SUPA.token = res.j.access_token;
       SUPA.rtoken = res.j.refresh_token || "";
