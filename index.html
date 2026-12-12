@@ -2675,9 +2675,12 @@ function applyLang(l, silent){
   markSplashLang(l);
 }
 
+/* شماره‌ی ناوبری برای جلوگیری از بازگرداندن اسکرولِ رندر قدیمی پس از جابه‌جایی صفحه */
+var RENDER_NAV_EPOCH = 0;
 /* ---------- navigation ---------- */
 function go(p){
-  if(ST.dirty){ ST.dirty = false; renderAll(); }  /* apply background DB updates on navigation, never mid-view */
+  RENDER_NAV_EPOCH++;
+  if(ST.dirty){ ST.dirty = false; renderAll(false); }  /* داده‌ها پیش از تغییر صفحه اعمال می‌شوند؛ اسکرول اینجا عمداً صفر می‌شود */
   if(menuIsOpen()) menuClose();
   ST.page = p;
   $$(".page").forEach(function(el){ el.classList.remove("active"); });
@@ -2714,7 +2717,12 @@ function toggleFav(id){
   renderServices(); renderShowcase(); renderFavBtn();
 }
 
-function renderAll(){
+function renderAll(preserveScroll){
+  /* رندر داده‌ها نباید جایگاه مطالعه‌ی کاربر را تغییر دهد؛ فقط ناوبری عمدی این حفظ را غیرفعال می‌کند. */
+  var keep = preserveScroll !== false;
+  var sx = keep ? (window.scrollX || window.pageXOffset || 0) : 0;
+  var sy = keep ? (window.scrollY || window.pageYOffset || 0) : 0;
+  var navEpoch = RENDER_NAV_EPOCH;
   renderBanners();
   renderPills();
   renderShowcase();
@@ -2729,6 +2737,14 @@ function renderAll(){
   renderContactQuick();
   renderReviews();
   renderArticlesRow();
+  if(keep && (sx || sy)){
+    requestAnimationFrame(function(){
+      /* اگر کاربر بین رندر و فریم بعدی صفحه عوض کرده باشد، اسکرول ناوبری را بازنویسی نکن. */
+      if(navEpoch===RENDER_NAV_EPOCH && ST.page){
+        window.scrollTo({left:sx, top:sy, behavior:"instant"});
+      }
+    });
+  }
 }
 
 /* ---------- special card (dark room) ---------- */
