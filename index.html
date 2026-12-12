@@ -1723,7 +1723,8 @@ var DB = null;
 function _clone(o){ return JSON.parse(JSON.stringify(o)); }
 function defaultDB(){
   return { banners:_clone(DEFAULT_BANNERS), specialists:_clone(DEFAULT_SPECIALISTS),
-           articles:_clone(DEFAULT_ARTICLES), reviews:_clone(DEFAULT_REVIEWS), clinic:{} };
+           articles:_clone(DEFAULT_ARTICLES), reviews:_clone(DEFAULT_REVIEWS), clinic:{},
+           meta:{articlesInitialized:true} };
 }
 function loadDB(){
   try{
@@ -1732,10 +1733,20 @@ function loadDB(){
     if(!DB || !Array.isArray(DB.banners) || !Array.isArray(DB.specialists)) DB = defaultDB();
     if(!DB.clinic || typeof DB.clinic!=="object") DB.clinic = {};
     /* سازگاری رو به جلو: نصب‌های قدیمی این کلیدها را ندارند */
-    if(!Array.isArray(DB.articles) || !DB.articles.length) DB.articles = _clone(DEFAULT_ARTICLES);
+    if(!DB.meta || typeof DB.meta!=="object") DB.meta = {};
+    if(!Array.isArray(DB.articles)){
+      DB.articles = _clone(DEFAULT_ARTICLES);
+      DB.meta.articlesInitialized = true;
+    } else if(!DB.articles.length && DB.meta.articlesInitialized!==true){
+      /* فقط نصب قدیمیِ فاقد نشانگر، مقالات پیش‌فرض را یک‌بار دریافت می‌کند؛
+         آرایه‌ی خالیِ ذخیره‌شده توسط مدیر یا Supabase باید خالی باقی بماند. */
+      DB.articles = _clone(DEFAULT_ARTICLES);
+      DB.meta.articlesInitialized = true;
+    } else if(DB.meta.articlesInitialized!==true){
+      DB.meta.articlesInitialized = true;
+    }
     if(!Array.isArray(DB.reviews)) DB.reviews = [];
     /* مهاجرت یک‌باره‌ی فهرست متخصصان به داده‌ی واقعی v28 — بقیه‌ی داده‌ها دست‌نخورده می‌مانند */
-    if(!DB.meta || typeof DB.meta!=="object") DB.meta = {};
     if(DB.meta.specSet!=="v28"){ DB.meta.specSet="v28"; DB.specialists = _clone(DEFAULT_SPECIALISTS); }
   }catch(e){ DB = defaultDB(); }
 }
@@ -2044,12 +2055,16 @@ function supaPull(cb){
   function finish(){
     done++;
     if(done < todo.length) return;
-    /* فقط جدول‌هایی که واقعاً خوانده شدند اعمال می‌شوند؛ داده‌ی محلی حذف نمی‌شود */
-    if(Array.isArray(data.banners) && data.banners.length) DB.banners = data.banners;
-    if(Array.isArray(data.specs) && data.specs.length) DB.specialists = data.specs;
-    if(Array.isArray(data.articles) && data.articles.length) DB.articles = data.articles;
-    if(Array.isArray(data.reviews) && data.reviews.length) DB.reviews = data.reviews;
-    if(Array.isArray(data.reqs) && data.reqs.length) DB.reqs = data.reqs;
+    /* پاسخ موفقِ آرایه‌ای، حتی اگر خالی باشد، منبع معتبر داده است؛ حذف‌ها نیز باید منعکس شوند. */
+    if(Array.isArray(data.banners)) DB.banners = data.banners;
+    if(Array.isArray(data.specs)) DB.specialists = data.specs;
+    if(Array.isArray(data.articles)){
+      DB.articles = data.articles;
+      DB.meta = DB.meta || {};
+      DB.meta.articlesInitialized = true;
+    }
+    if(Array.isArray(data.reviews)) DB.reviews = data.reviews;
+    if(Array.isArray(data.reqs)) DB.reqs = data.reqs;
     if(Array.isArray(data.content) && data.content.length){
       var v = data.content[0].value;
       if(v && typeof v==="object"){
@@ -4134,6 +4149,8 @@ function admEditArticle(id){
 function admDelArticle(id){
   if(!confirm(T("spec_del_confirm"))) return;
   DB.articles = DB.articles.filter(function(a){ return a.id!==id; });
+  DB.meta = DB.meta || {};
+  DB.meta.articlesInitialized = true;
   saveDB(); supaDeleteRecord("tara_articles",id,"مقاله"); renderArticlesRow(); renderFamilyPage(); admRenderArticles(); toast(ADM.art_del, "ok");
 }
 function artBodyToText(body){
@@ -4203,6 +4220,8 @@ function admSaveArticle(){
         fa:{t:t,d:dsc,intro:intro,body:body,services:svc}, en:{t:te,d:dsce,intro:introE,body:(bodyE.length?bodyE:body),services:svc} };
       DB.articles.unshift(savedArticle);
     }
+    DB.meta = DB.meta || {};
+    DB.meta.articlesInitialized = true;
     saveDB(); supaSyncRecord("tara_articles",{
       id:savedArticle.id,cat:savedArticle.cat||"",img:savedArticle.img||"",date:savedArticle.date||"",
       status:savedArticle.status||"review",fa:savedArticle.fa||{},en:savedArticle.en||{}
