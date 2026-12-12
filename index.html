@@ -2091,6 +2091,33 @@ function supaClinicContentRow(){
     addrFa:c.addrFa||"", addrEn:c.addrEn||"", phoneFa:c.phoneFa||"",
     hoursFa:c.hoursFa||"", hoursEn:c.hoursEn||"" } };
 }
+/* همگام‌سازی CRUD تک‌ردیفی: هر تغییر فقط همان رکورد را در Supabase ثبت می‌کند.
+   حذف نیز با شناسه‌ی همان رکورد انجام می‌شود؛ هرگز جدول کامل را خالی/بازنویسی نمی‌کنیم. */
+function supaSyncRecord(table, row, label){
+  if(!SUPA.ok) return;
+  if(!SUPA.token){ toast("تغییر فقط محلی ذخیره شد؛ برای همگام‌سازی آنلاین ابتدا وارد پنل مدیریت شوید.", "err"); return; }
+  if(!row || !row.id){ toast("شناسه‌ی رکورد برای همگام‌سازی معتبر نیست.", "err"); return; }
+  supaFetch(SUPA.url + "/rest/v1/" + table + "?on_conflict=id",
+    {method:"POST", headers:Object.assign({"Prefer":"resolution=merge-duplicates,return=minimal"}, supaHeaders()),
+     body:JSON.stringify(row)},
+    function(fp){
+      fp.then(function(r){
+        if(!r.ok) supaErrBody(r,function(e){ toast("ذخیره محلی انجام شد؛ همگام‌سازی "+label+" ناموفق بود: "+supaFormatErr(r.status,e),"err"); });
+      }).catch(function(){ toast("ذخیره محلی انجام شد؛ خطای شبکه هنگام همگام‌سازی "+label+".","err"); });
+    });
+}
+function supaDeleteRecord(table, id, label){
+  if(!SUPA.ok) return;
+  if(!SUPA.token){ toast("حذف فقط محلی انجام شد؛ برای همگام‌سازی آنلاین ابتدا وارد پنل مدیریت شوید.", "err"); return; }
+  if(!id) return;
+  supaFetch(SUPA.url + "/rest/v1/" + table + "?id=eq." + encodeURIComponent(String(id)),
+    {method:"DELETE", headers:Object.assign({"Prefer":"return=minimal"}, supaHeaders())},
+    function(fp){
+      fp.then(function(r){
+        if(!r.ok) supaErrBody(r,function(e){ toast("حذف محلی انجام شد؛ حذف آنلاین "+label+" ناموفق بود: "+supaFormatErr(r.status,e),"err"); });
+      }).catch(function(){ toast("حذف محلی انجام شد؛ خطای شبکه هنگام همگام‌سازی حذف "+label+".","err"); });
+    });
+}
 function supaPush(cb){
   if(!SUPA.ok){ cb(false, ADM.supa_none); return; }
   var h = supaHeaders();
@@ -3916,7 +3943,7 @@ function admEditBanner(id){
 function admDelBanner(id){
   if(!confirm(T("spec_del_confirm"))) return;
   DB.banners = DB.banners.filter(function(b){ return b.id!==id; });
-  saveDB(); renderBanners(); admRenderBanners(); toast(ADM.del_banner, "ok");
+  saveDB(); supaDeleteRecord("tara_banners",id,"بنر"); renderBanners(); admRenderBanners(); toast(ADM.del_banner, "ok");
 }
 function admBannerForm(id){
   var b = id ? bannerById(id) : null;
@@ -3953,14 +3980,17 @@ function admSaveBanner(){
   var img = url || f.img || (f.imgUrl||"");
   var apply = function(imgFinal){
     if(!imgFinal){ imgFinal = ""; }
+    var savedBanner;
     if(f.id){
       var b = bannerById(f.id);
       b.fa={t:t,s:s,cta:c}; b.en={t:te,s:se,cta:ce}; b.target=tg; b.img=imgFinal;
+      savedBanner=b;
     } else {
-      DB.banners.push({ id:"b"+Date.now(), img:imgFinal, target:tg,
-        fa:{t:t,s:s,cta:c}, en:{t:te,s:se,cta:ce} });
+      savedBanner={ id:"b"+Date.now(), img:imgFinal, target:tg,
+        fa:{t:t,s:s,cta:c}, en:{t:te,s:se,cta:ce} };
+      DB.banners.push(savedBanner);
     }
-    saveDB(); ST.admForm=null; renderBanners(); admRenderBanners(); toast(ADM.saved,"ok");
+    saveDB(); supaSyncRecord("tara_banners",savedBanner,"بنر"); ST.admForm=null; renderBanners(); admRenderBanners(); toast(ADM.saved,"ok");
   };
   if(url){ apply(url); return; }
   var file = $("#abImgFile").files[0];
@@ -3996,7 +4026,7 @@ function admEditSpec(id){
 function admDelSpec(id){
   if(!confirm(T("spec_del_confirm"))) return;
   DB.specialists = DB.specialists.filter(function(sp){ return sp.id!==id; });
-  saveDB(); renderSpecs(); admRenderSpecs(); toast(ADM.del_spec, "ok");
+  saveDB(); supaDeleteRecord("tara_specialists",id,"متخصص"); renderSpecs(); admRenderSpecs(); toast(ADM.del_spec, "ok");
 }
 function admSpecForm(id){
   var sp = id ? specById(id) : null;
@@ -4053,6 +4083,7 @@ function admSaveSpec(){
     if(courseLines.length) extra.courses = courseLines;
     if(license) extra.license = license;
     if(svcSel.length) extra.services = svcSel;
+    var savedSpec;
     if(f.id){
       var sp = specById(f.id);
       sp.name=n; sp.role={fa:r,en:re}; sp.bio={fa:b,en:be}; sp.img=imgFinal;
@@ -4060,12 +4091,13 @@ function admSaveSpec(){
       ["areas","about","exp","edu","courses","license","services"].forEach(function(k){
         if(extra[k]===undefined) delete sp[k];
       });
+      savedSpec=sp;
     } else {
       var np = { id:"sp"+Date.now(), name:n, role:{fa:r,en:re}, bio:{fa:b,en:be}, img:imgFinal };
       Object.keys(extra).forEach(function(k){ np[k]=extra[k]; });
-      DB.specialists.push(np);
+      DB.specialists.push(np); savedSpec=np;
     }
-    saveDB(); ST.admForm=null; renderSpecs(); admRenderSpecs(); toast(ADM.saved,"ok");
+    saveDB(); supaSyncRecord("tara_specialists",savedSpec,"متخصص"); ST.admForm=null; renderSpecs(); admRenderSpecs(); toast(ADM.saved,"ok");
   };
   if(url){ apply(url); return; }
   var file = $("#asImgFile").files[0];
@@ -4102,7 +4134,7 @@ function admEditArticle(id){
 function admDelArticle(id){
   if(!confirm(T("spec_del_confirm"))) return;
   DB.articles = DB.articles.filter(function(a){ return a.id!==id; });
-  saveDB(); renderArticlesRow(); renderFamilyPage(); admRenderArticles(); toast(ADM.art_del, "ok");
+  saveDB(); supaDeleteRecord("tara_articles",id,"مقاله"); renderArticlesRow(); renderFamilyPage(); admRenderArticles(); toast(ADM.art_del, "ok");
 }
 function artBodyToText(body){
   return (body||[]).map(function(s){ return "## "+s.h+"\n"+s.p; }).join("\n\n");
@@ -4159,16 +4191,22 @@ function admSaveArticle(){
   var svc = $$("#aaSvcWrap input:checked").map(function(cb){ return cb.value; });
   if(!t || !body.length){ admStatus(ADM.f_err_generic||"❌", false); return; }
   var apply = function(imgFinal){
+    var savedArticle;
     if(f.id){
       var a = artById(f.id);
       a.fa={t:t,d:dsc,intro:intro,body:body,services:svc};
       a.en={t:te,d:dsce,intro:introE,body:(bodyE.length?bodyE:body),services:svc};
       a.cat=cat; a.status=st; a.date=date||a.date; a.img=imgFinal;
+      savedArticle=a;
     } else {
-      DB.articles.unshift({ id:"art"+Date.now(), cat:cat, img:imgFinal, date:date||"2026-01-01", status:st,
-        fa:{t:t,d:dsc,intro:intro,body:body,services:svc}, en:{t:te,d:dsce,intro:introE,body:(bodyE.length?bodyE:body),services:svc} });
+      savedArticle={ id:"art"+Date.now(), cat:cat, img:imgFinal, date:date||"2026-01-01", status:st,
+        fa:{t:t,d:dsc,intro:intro,body:body,services:svc}, en:{t:te,d:dsce,intro:introE,body:(bodyE.length?bodyE:body),services:svc} };
+      DB.articles.unshift(savedArticle);
     }
-    saveDB(); ST.admForm=null; renderArticlesRow(); renderFamilyPage(); admRenderArticles(); toast(ADM.saved,"ok");
+    saveDB(); supaSyncRecord("tara_articles",{
+      id:savedArticle.id,cat:savedArticle.cat||"",img:savedArticle.img||"",date:savedArticle.date||"",
+      status:savedArticle.status||"review",fa:savedArticle.fa||{},en:savedArticle.en||{}
+    },"مقاله"); ST.admForm=null; renderArticlesRow(); renderFamilyPage(); admRenderArticles(); toast(ADM.saved,"ok");
   };
   var url = $("#aaImgUrl").value.trim();
   if(url){ apply(url); return; }
@@ -4199,23 +4237,26 @@ function admSaveReview(){
   var txt = $("#arT").value.trim(), name = $("#arN").value.trim();
   if(!txt || !name){ admStatus(ADM.f_err_generic||"❌", false); return; }
   var relFa = $("#arR").value.trim(), relEn = $("#arRe").value.trim();
-  DB.reviews.unshift({
+  var savedReview={
+    id:"rev"+Date.now(),
     text:{fa:txt, en:txt}, name:name,
     relation:{fa:relFa||"", en:relEn||relFa||""},
     area:{fa:$("#arA").value.trim(), en:$("#arA").value.trim()},
     date:$("#arDt").value.trim()||"", approved:$("#arOk").checked
-  });
-  saveDB(); renderReviews(); admRenderReviews(); toast(ADM.saved,"ok");
+  };
+  DB.reviews.unshift(savedReview);
+  saveDB(); supaSyncRecord("tara_reviews",savedReview,"نظر خانواده"); renderReviews(); admRenderReviews(); toast(ADM.saved,"ok");
 }
 function admToggleReview(i){
   if(!DB.reviews[i]) return;
   DB.reviews[i].approved = !DB.reviews[i].approved;
-  saveDB(); renderReviews(); admRenderReviews(); toast(ADM.saved,"ok");
+  saveDB(); supaSyncRecord("tara_reviews",DB.reviews[i],"نظر خانواده"); renderReviews(); admRenderReviews(); toast(ADM.saved,"ok");
 }
 function admDelReview(i){
   if(!confirm(T("spec_del_confirm"))) return;
+  var deletedReview=DB.reviews[i];
   DB.reviews.splice(i,1);
-  saveDB(); renderReviews(); admRenderReviews(); toast(ADM.rev_del,"ok");
+  saveDB(); supaDeleteRecord("tara_reviews",deletedReview&&deletedReview.id,"نظر خانواده"); renderReviews(); admRenderReviews(); toast(ADM.rev_del,"ok");
 }
 /* ---- clinic tab ---- */
 function admRenderClinic(){
