@@ -1809,6 +1809,20 @@ var ADM = {
    - رمز عبور مدیر هرگز ذخیره نمی‌شود؛ فقط توکن نشست در localStorage می‌ماند.
    - گزارش خطا فقط مسیر API را نشان می‌دهد — بدون کلید، توکن یا رمز. */
 var SUPA = { url:"", key:"", ok:false, token:"", rtoken:"", user:"", uid:"" };
+/* یک refresh مشترک برای جلوگیری از مصرف هم‌زمان refresh token چرخشی */
+var SUPA_REFRESH_PROMISE = null;
+var SUPA_REFRESH_WAITERS = [];
+var SUPA_SESSION_EPOCH = 0;
+function supaClearSession(keepEpoch){
+  if(!keepEpoch) SUPA_SESSION_EPOCH++;
+  SUPA.token=""; SUPA.rtoken=""; SUPA.user=""; SUPA.uid="";
+  supaSaveSession();
+}
+function supaNotifyRefresh(ok, info){
+  var q = SUPA_REFRESH_WAITERS.slice();
+  SUPA_REFRESH_WAITERS = [];
+  q.forEach(function(fn){ try{ fn(!!ok, info||{}); }catch(e){} });
+}
 function supaLoad(){
   try{
     SUPA.url = (sGet("tara_supa_url")||"").replace(/\/+$/,"");
@@ -1840,16 +1854,21 @@ function supaHeaders(){
    پاسخ 200 یعنی توکن معتبر است و UID واقعی کاربر Auth برمی‌گردد (برای تطبیق با Policy). */
 function supaWhoami(cb){
   if(!SUPA.token){ cb({anon:true}); return; }
+  var epoch = SUPA_SESSION_EPOCH;
   fetch(SUPA.url + "/auth/v1/user", {headers:supaHeaders()})
     .then(function(r){
+      if(epoch!==SUPA_SESSION_EPOCH) return;
       if(r.status===200){
-        r.json().then(function(u){ cb({ok:true, uid:(u&&u.id)||"", email:(u&&u.email)||""}); })
-          .catch(function(){ cb({ok:true}); });
+        r.json().then(function(u){
+          if(epoch!==SUPA_SESSION_EPOCH) return;
+          if(u && typeof u.id==="string" && u.id) cb({ok:true, uid:u.id, email:(u.email)||""});
+          else cb({ok:false, st:200, invalid:true});
+        }).catch(function(){ if(epoch===SUPA_SESSION_EPOCH) cb({ok:false, st:200, invalid:true}); });
         return;
       }
       cb({ok:false, st:r.status});
     })
-    .catch(function(){ cb({ok:false, net:true}); });
+    .catch(function(){ if(epoch===SUPA_SESSION_EPOCH) cb({ok:false, net:true}); });
 }
 /* ورود مدیر با Supabase Auth (grant_type=password) — سپس توکن با /auth/v1/user تأیید می‌شود */
 function supaLogin(email, pass, cb){
@@ -1865,13 +1884,14 @@ function supaLogin(email, pass, cb){
         cb(false, esc(String(msg)));
         return;
       }
+      SUPA_SESSION_EPOCH++;
       SUPA.token = res.j.access_token;
       SUPA.rtoken = res.j.refresh_token || "";
       SUPA.user = (res.j.user && res.j.user.email) || email;
       /* پیام سبز «ورود موفق» فقط وقتی نشست واقعاً با Auth تأیید شد نمایش داده می‌شود */
       supaWhoami(function(w){
         if(!w.ok){
-          SUPA.token=""; SUPA.rtoken=""; SUPA.uid=""; supaSaveSession();
+          supaClearSession();
           cb(false, "توکن دریافتی تأیید نشد" + (w.st ? (" (HTTP " + w.st + ")") : "") + " — دوباره تلاش کنید");
           return;
         }
@@ -1883,36 +1903,76 @@ function supaLogin(email, pass, cb){
     .catch(function(e){ cb(false, esc(String(e))); });
 }
 function supaLogout(cb){
-  if(SUPA.token){
-    try{ fetch(SUPA.url + "/auth/v1/logout", {method:"POST", headers:supaHeaders()}).catch(function(){}); }catch(e){}
+  var oldToken=SUPA.token, oldUrl=SUPA.url, oldKey=SUPA.key;
+  /* خروج محلی فوری؛ پاسخ refresh قدیمی نمی‌تواند نشست بعدی را بازنویسی کند. */
+  supaClearSession();
+  if(oldToken){
+    try{ fetch(oldUrl + "/auth/v1/logout", {method:"POST", headers:{
+      "apikey":oldKey,"Content-Type":"application/json","Authorization":"Bearer "+oldToken
+    }}).catch(function(){}); }catch(e){}
   }
-  SUPA.token=""; SUPA.rtoken=""; SUPA.user=""; SUPA.uid=""; supaSaveSession();
   if(cb) cb(true);
 }
 function supaRefresh(cb){
-  if(!SUPA.rtoken){ cb(false); return; }
-  fetch(SUPA.url + "/auth/v1/token?grant_type=refresh_token",
-    {method:"POST", headers:{"apikey":SUPA.key,"Content-Type":"application/json"},
-     body:JSON.stringify({refresh_token:SUPA.rtoken})})
-    .then(function(r){ return r.json().then(function(j){ return {ok:r.ok, j:j}; }); })
-    .then(function(res){
-      if(res.ok && res.j.access_token){
-        SUPA.token = res.j.access_token;
-        SUPA.rtoken = res.j.refresh_token || SUPA.rtoken;
-        supaSaveSession(); cb(true);
-      } else { SUPA.token=""; supaSaveSession(); cb(false); }
-    }).catch(function(){ SUPA.token=""; supaSaveSession(); cb(false); });
-}
-/* fetch با تازه‌سازی خودکار توکن هنگام 401 */
-function supaFetch(path, opts, cb){
-  if(!SUPA.token){ cb(fetch(path, Object.assign({headers:supaHeaders()}, opts||{}))); return; }
-  fetch(path, Object.assign({headers:supaHeaders()}, opts||{})).then(function(r){
-    if(r.status !== 401){ cb(Promise.resolve(r)); return; }
-    supaRefresh(function(good){
-      if(!good){ cb(Promise.resolve(r)); return; }
-      cb(fetch(path, Object.assign({headers:supaHeaders()}, opts||{})));
+  if(typeof cb!=="function") cb=function(){};
+  SUPA_REFRESH_WAITERS.push(cb);
+  if(SUPA_REFRESH_PROMISE) return;
+  if(!SUPA.rtoken){
+    var noTokenEpoch=SUPA_SESSION_EPOCH;
+    SUPA_REFRESH_PROMISE=Promise.resolve().then(function(){
+      if(noTokenEpoch!==SUPA_SESSION_EPOCH) return;
+      SUPA_REFRESH_PROMISE=null;
+      supaNotifyRefresh(false,{invalid:true,reason:"missing_refresh_token"});
     });
-  }).catch(function(e){ cb(Promise.reject(e)); });
+    return;
+  }
+  var epoch=SUPA_SESSION_EPOCH, refreshToken=SUPA.rtoken;
+  SUPA_REFRESH_PROMISE=fetch(SUPA.url + "/auth/v1/token?grant_type=refresh_token",
+    {method:"POST", headers:{"apikey":SUPA.key,"Content-Type":"application/json"},
+     body:JSON.stringify({refresh_token:refreshToken})})
+    .then(function(r){
+      return r.json().catch(function(){ return {}; }).then(function(j){ return {ok:r.ok,status:r.status,j:j}; });
+    })
+    .then(function(res){
+      if(epoch!==SUPA_SESSION_EPOCH) return {ok:false,stale:true};
+      if(res.ok && res.j && res.j.access_token){
+        SUPA.token=res.j.access_token;
+        SUPA.rtoken=res.j.refresh_token || refreshToken;
+        if(res.j.user && res.j.user.email) SUPA.user=res.j.user.email;
+        supaSaveSession();
+        return {ok:true};
+      }
+      if(res.status===400 || res.status===401 || res.status===403){
+        supaClearSession(true);
+        return {ok:false,invalid:true,status:res.status};
+      }
+      return {ok:false,network:true,status:res.status||0};
+    })
+    .catch(function(){ return {ok:false,network:true}; })
+    .then(function(result){
+      if(epoch!==SUPA_SESSION_EPOCH) return;
+      SUPA_REFRESH_PROMISE=null;
+      supaNotifyRefresh(!!result.ok,result);
+    });
+}
+function supaRequestOptions(opts){
+  var out=Object.assign({},opts||{});
+  out.headers=Object.assign({},(opts&&opts.headers)||{},supaHeaders());
+  return out;
+}
+/* فقط یک تلاش مجدد پس از 401؛ درخواست‌های هم‌زمان refresh مشترک دارند. */
+function supaFetch(path, opts, cb){
+  if(typeof cb!=="function") cb=function(){};
+  var completed=false;
+  function done(p){ if(completed) return; completed=true; cb(p); }
+  fetch(path,supaRequestOptions(opts)).then(function(r){
+    if(r.status!==401){ done(Promise.resolve(r)); return; }
+    supaRefresh(function(good){
+      if(!good){ done(Promise.resolve(r)); return; }
+      fetch(path,supaRequestOptions(opts)).then(function(r2){ done(Promise.resolve(r2)); })
+        .catch(function(e){ done(Promise.reject(e)); });
+    });
+  }).catch(function(e){ done(Promise.reject(e)); });
 }
 /* متن واقعی پاسخ خطای PostgREST — code / message / details / hint (بدون کلید و توکن) */
 function supaErrBody(r, cb){
@@ -1965,9 +2025,9 @@ function supaTest(cb){
   supaWhoami(function(w){
     if(!w.ok && !w.anon && w.st===401){
       /* توکن منقضی/قدیمی — تلاش برای تازه‌سازی و اعتبارسنجی مجدد */
-      supaRefresh(function(good){
+      supaRefresh(function(good, info){
         if(good){ supaWhoami(function(w2){ proceed(w2.ok ? w2 : {ok:false, st:401}); }); }
-        else proceed({ok:false, st:401});
+        else proceed({ok:false, st:(info&&info.status)||401, net:!!(info&&info.network), invalid:!!(info&&info.invalid)});
       });
     } else proceed(w);
   });
@@ -1977,8 +2037,12 @@ function supaTest(cb){
         lines.push("👤 نشست مدیر: ✅ معتبر (" + esc(w.email || SUPA.user) + (w.uid ? (" — UID: " + esc(w.uid)) : "") + ")");
         if(w.uid && w.uid !== SUPA.uid){ SUPA.uid = w.uid; supaSaveSession(); }
       } else {
-        lines.push("👤 نشست مدیر: ❌ توکن منقضی/نامعتبر و تازه‌سازی ناموفق — نشست پاک شد؛ دوباره «ورود مدیر» را بزنید.");
-        SUPA.token=""; SUPA.rtoken=""; SUPA.uid=""; supaSaveSession();
+        if(w.net){
+          lines.push("👤 نشست مدیر: ⚠️ بررسی نشست به‌دلیل اختلال شبکه انجام نشد؛ اطلاعات نشست حفظ شد.");
+        } else {
+          lines.push("👤 نشست مدیر: ❌ توکن نامعتبر است؛ دوباره «ورود مدیر» را بزنید.");
+          supaClearSession();
+        }
       }
     } else {
       lines.push("👤 ورود مدیر: بدون ورود (فقط خواندن عمومی — برای ارسال، از بخش ورود مدیر استفاده کنید)");
